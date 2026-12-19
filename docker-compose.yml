@@ -1,0 +1,32 @@
+services:
+  backend:
+    build: ./backend
+    container_name: netscope-backend
+    network_mode: host
+    cap_add:
+      - NET_RAW
+    volumes:
+      - netscope-data:/data
+    environment:
+      NETSCOPE_DB: /data/netscope.db
+      NETSCOPE_HOST: "127.0.0.1"
+      NETSCOPE_PORT: "5051"
+      NETSCOPE_ALLOWED_CIDR: "${NETSCOPE_ALLOWED_CIDR:-}"
+      NETSCOPE_INTERFACE: "${NETSCOPE_INTERFACE:-}"
+      NETSCOPE_SCAN_TIMEOUT: "90"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  frontend:
+    build: ./frontend
+    container_name: netscope-frontend
+    network_mode: host
+    depends_on:
+      - backend
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  netscope-data:
