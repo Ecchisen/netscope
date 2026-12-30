@@ -1,119 +1,113 @@
-# NetScope — local network discovery dashboard
+# NetScope
 
-NetScope is a self-hosted LAN inventory tool for networks you own or are authorized to assess. It combines ARP discovery, Nmap host/service discovery, SSDP/UPnP discovery, mDNS service discovery, SQLite history and a simple topology view.
+A lightweight, self-hosted LAN network monitor. NetScope tracks devices on your currently connected IPv4 subnet in real time, runs deep discovery scans on demand, alerts you when unknown devices join, and remembers your trusted home devices across reconnects.
+
+## Features
+
+- **Connected-network-specific inventory** — Displays online, idle, and offline hosts belonging to the currently active subnet while automatically hiding devices from previously scanned networks (data stays stored per subnet in SQLite).
+- **Live presence monitoring** — Periodic ARP + fast Nmap checks keep online/idle/offline statuses up to date.
+- **On-demand deep scans** — Runs ARP discovery, Nmap ping sweep, TCP top-50 port and service detection, UPnP/SSDP lookup, and mDNS/Zeroconf browsing with stage-by-stage progress.
+- **Duplicate-MAC safe tracking** — Hosts sharing a MAC address (such as bridges or repeaters) are tracked separately by IP without database conflicts.
+- **Trusted devices registry** — Save known devices by MAC so custom names, device types, and notes restore automatically when they reconnect.
+- **Unknown device alerts** — Raises alerts when unrecognized hosts join the active subnet, with trust, ignore, and dismiss actions.
+- **Logical topology & history** — View subnet membership around the gateway and review or clear scan logs without wiping saved devices.
+- **Strict configuration** — All environment variables are validated on startup with zero silent fallbacks; missing, blank, or invalid values abort startup immediately.
+- **Responsive UI** — Dark/light themes with a sticky desktop sidebar and mobile drawer layout.
 
 ## Requirements
 
-- Fedora or another Linux host
-- Docker Engine and Docker Compose plugin
-- A directly connected IPv4 LAN (Wi-Fi or Ethernet)
-- Run only on networks you own or have permission to assess
+- **Linux host** (required for Docker `network_mode: host` and raw ARP scanning)
+- **Docker** and **Docker Compose**
+- `NET_RAW` capability enabled (already configured in `docker-compose.yml`)
 
-## 1. Configure
+## Quick Start
+
+1. **Clone the repository**
+
+   ```bash
+   git clone https://github.com/Ecchisen/netscope.git
+   cd netscope
+   ```
+
+2. **Create your `.env` file**
+
+   ```bash
+   cp backend/.env.example .env
+   ```
+
+   Review `.env` and set your values (see [Configuration](#configuration) below).
+
+3. **Build and start**
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. **Open the dashboard**
+
+   Visit [http://127.0.0.1:5050](http://127.0.0.1:5050).
+
+## Configuration
+
+NetScope requires **all 11 variables** to be defined in `.env`. Blank or invalid values stop the backend from starting. Use `auto` explicitly to auto-detect the default route interface and its connected IPv4 subnet.
+
+| Variable | Example | Description |
+| --- | --- | --- |
+| `NETSCOPE_DB` | `/data/netscope.db` | Path to the SQLite database file (persisted via Docker volume) |
+| `NETSCOPE_HOST` | `127.0.0.1` | Host interface the FastAPI backend binds to |
+| `NETSCOPE_PORT` | `5051` | Port for the backend API |
+| `NETSCOPE_ALLOWED_CIDR` | `auto` | Target IPv4 CIDR (e.g. `192.168.1.0/24`) or `auto` (max 1024 hosts) |
+| `NETSCOPE_INTERFACE` | `auto` | Network interface name (e.g. `enp7s0`, `eth0`) or `auto` |
+| `NETSCOPE_SCAN_TIMEOUT` | `90` | Timeout in seconds for scan commands (`5`–`600`) |
+| `NETSCOPE_LIVE_MONITOR` | `true` | Enable background live monitoring (`true` or `false`) |
+| `NETSCOPE_MONITOR_INTERVAL` | `15` | Seconds between live presence checks (`5`–`300`) |
+| `NETSCOPE_INACTIVITY_TIMEOUT` | `120` | Seconds without response before a host is marked offline (`10`–`3600`) |
+| `NETSCOPE_MAX_MISSED_CHECKS` | `3` | Consecutive missed checks before a host is marked offline (`1`–`20`) |
+| `NETSCOPE_CORS_ORIGINS` | `http://127.0.0.1:5050,http://localhost:5050` | Comma-separated allowed CORS origins (wildcards `*` are rejected) |
+
+## Common Commands
 
 ```bash
-cp .env.example .env
-ip -4 route
-ip -o -4 addr show
-```
-
-Optionally set `NETSCOPE_INTERFACE` to your LAN interface (for example `enp3s0` or `wlp2s0`) and `NETSCOPE_ALLOWED_CIDR` to the exact subnet, such as `192.168.1.0/24`.
-
-NetScope auto-detects the default-route interface if `NETSCOPE_INTERFACE` is blank. It uses that interface's connected IPv4 subnet if `NETSCOPE_ALLOWED_CIDR` is blank. It refuses configured subnets outside the interface's connected subnet and subnets larger than 1024 addresses.
-
-## 2. Start
-
-```bash
+# Rebuild and restart after code changes
 docker compose up -d --build
-docker compose logs -f
-```
 
-Open http://127.0.0.1:5050
+# Rebuild only the backend
+docker compose up -d --build backend
 
-The backend listens on `127.0.0.1:5051`; the frontend is served on `127.0.0.1:5050`. Both use host networking so local multicast and ARP discovery can work. Neither port is intentionally exposed on your LAN.
+# View backend logs
+docker compose logs -f --tail=50 backend
 
-## 3. First scan
-
-Click **Scan network**. The scan runs ARP, Nmap ping discovery, UPnP SSDP and selected mDNS service browsers. NetScope then checks the top 50 TCP ports on discovered IP addresses.
-
-Useful API endpoints:
-- `GET /api/health`
-- `GET /api/network`
-- `GET /api/devices`
-- `GET /api/scans`
-- `GET /api/topology`
-- `POST /api/scan`
-
-## 4. Useful commands
-
-```bash
-docker compose ps
-docker compose logs -f backend
-docker compose logs -f frontend
+# Stop containers (preserves SQLite data volume)
 docker compose down
-docker compose up -d
 ```
 
-Data is stored in the Docker volume `netscope_netscope-data`. To inspect its name:
+## API Overview
 
-```bash
-docker volume ls | grep netscope
-```
+All endpoints are served by the backend on `http://127.0.0.1:5051` and proxied by Nginx at `http://127.0.0.1:5050/api/`:
 
-## Important limitations
-
-- ARP discovery only sees devices on the same IPv4 broadcast domain/VLAN. It cannot discover devices across routers.
-- Nmap host discovery can miss devices that block probes or are asleep.
-- UPnP and mDNS only find devices that advertise/respond to those protocols.
-- Vendor names depend on the `arp-scan` MAC prefix database bundled in the image and may be unavailable or outdated.
-- The topology is an inferred logical view, not a switch-port or physical cabling map.
-- "Currently observed" means seen in the latest scan, not a guarantee that the device is online now.
-- The port scan is a basic inventory of the top 50 TCP ports, not a full security audit.
-- The frontend is designed for localhost use. Do not expose it to the public internet. For remote access, use a private VPN such as Tailscale and add authentication before allowing other users.
+- `GET /api/health` — Health check and backend version
+- `GET /api/config` — Active validated config and resolved `auto` interface/subnet
+- `GET /api/network` — Detected interface, subnet, gateway, and local host details
+- `GET /api/devices` — Devices on the currently connected subnet
+- `GET /api/device/{id}` / `PATCH /api/device/{id}` — Device details, events, rename, notes, and trust updates
+- `GET /api/trusted-devices` / `POST /api/trusted-devices` / `DELETE /api/trusted-devices/{mac}` — Manage trusted home devices
+- `GET /api/alerts` / `PATCH /api/alerts/{id}` / `POST /api/alerts/acknowledge-all` — Review and resolve unknown device alerts
+- `GET /api/topology` — Logical subnet nodes and gateway links
+- `GET /api/scans` / `DELETE /api/scans` — View or clear scan history (keeps saved devices intact)
+- `POST /api/scan` / `POST /api/scan/cancel` — Start or cancel a deep scan
+- `GET /api/status` / `POST /api/monitor` — Scan progress, live monitor state, and toggle
 
 ## Troubleshooting
 
-### No interface or subnet detected
+- **Backend exits on startup with config error:** Check `docker compose logs backend` to see which variable in `.env` is missing, blank, or invalid.
+- **No devices discovered:** Verify `network_mode: host` and `cap_add: [NET_RAW]` are intact, and check `NETSCOPE_INTERFACE` / `NETSCOPE_ALLOWED_CIDR` in the Config tab or `/api/config`.
+- **Upgrading from an older database volume:** NetScope automatically migrates existing `/data/netscope.db` tables on startup without deleting saved devices, names, or notes.
+- **Older Docker Compose syntax error on `env_file`:** If your Compose version rejects the object form of `env_file`, use:
+  ```yaml
+  env_file:
+    - ./.env
+  ```
 
-Check the host:
+## License
 
-```bash
-ip -4 route
-ip -o -4 addr show
-```
-
-Set the correct interface and subnet in `.env`, then recreate:
-
-```bash
-docker compose down
-docker compose up -d --build
-```
-
-### ARP scan permission or interface errors
-
-The backend has the `NET_RAW` capability required for ARP packet discovery. Check logs:
-
-```bash
-docker compose logs --tail=200 backend
-```
-
-Some environments, especially rootless Docker, may not support raw packet access as expected. Use rootful Docker on Linux for this deployment.
-
-### Devices missing
-
-Try checking the host's own visibility:
-
-```bash
-sudo arp-scan --interface YOUR_INTERFACE --localnet
-nmap -sn YOUR_SUBNET
-```
-
-Confirm the target devices are on the same LAN/VLAN and that your Wi-Fi access point does not enable client isolation.
-
-### Port 5050 already in use
-
-Stop the conflicting service or change the frontend Nginx listen port in `frontend/nginx.conf` and rebuild.
-
-## Security
-
-The backend has raw-packet capabilities because ARP discovery requires them. It is not privileged and has `no-new-privileges`, but it still has meaningful network visibility. Keep it on a trusted host, do not publish its ports, and do not scan networks without authorization.
+See the [LICENSE](LICENSE) file for details.
