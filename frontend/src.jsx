@@ -5,34 +5,27 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  Ban,
-  Check,
-  CheckCircle2,
-  CircleAlert,
+  Bell,
   Clock3,
   Cpu,
-  FileText,
-  Filter,
-  HelpCircle,
-  Info,
   Laptop,
   Maximize2,
+  Menu,
   Moon,
   Network,
   Pause,
   Play,
+  Plus,
   Printer,
   RefreshCw,
-  RotateCcw,
   Router,
   Search,
-  Server,
-  Shield,
+  Settings2,
+  ShieldCheck,
   Smartphone,
   Square,
   Sun,
-  Tag,
-  Wifi,
+  Trash2,
   X,
   ZoomIn,
   ZoomOut,
@@ -50,683 +43,535 @@ const DEVICE_TYPE_LABELS = {
   unknown: "Unknown",
 };
 
-const TRUST_LABELS = {
-  trusted: "Trusted",
-  unknown: "Unknown",
-  ignored: "Ignored",
+const STATUS_LABELS = {
+  online: "Online",
+  not_recently_seen: "Idle",
+  offline: "Offline",
+};
+
+const STATUS_CLASS = {
+  online: "online",
+  not_recently_seen: "idle",
+  offline: "offline",
 };
 
 function ipToNum(ip) {
   if (!ip) return 0;
-  return (
-    ip
-      .split(".")
-      .reduce((acc, oct) => (acc << 8) + (parseInt(oct, 10) || 0), 0) >>> 0
-  );
+  return ip.split(".").reduce((acc, part) => ((acc << 8) + (parseInt(part, 10) || 0)) >>> 0, 0);
 }
 
-function fmtTime(v) {
-  if (!v) return "—";
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? v : d.toLocaleString();
+function fmtTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function fmtDateTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
 function fmtDuration(sec) {
-  if (sec === null || sec === undefined) return "—";
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const m = Math.floor(sec / 60);
-  const s = Math.round(sec % 60);
-  return `${m}m ${s}s`;
+  if (sec === null || sec === undefined || Number.isNaN(sec)) return "—";
+  if (sec < 60) return `${Number(sec).toFixed(1)}s`;
+  return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
 
-function DeviceTypeIcon({ type, size = 16 }) {
-  switch (type) {
-    case "router":
-      return <Router size={size} />;
-    case "computer":
-      return <Laptop size={size} />;
-    case "phone":
-      return <Smartphone size={size} />;
-    case "printer":
-      return <Printer size={size} />;
-    case "iot":
-      return <Cpu size={size} />;
-    default:
-      return <HelpCircle size={size} />;
-  }
+function DeviceIcon({ type, size = 16 }) {
+  if (type === "router") return <Router size={size} />;
+  if (type === "phone") return <Smartphone size={size} />;
+  if (type === "printer") return <Printer size={size} />;
+  if (type === "iot") return <Cpu size={size} />;
+  if (type === "computer") return <Laptop size={size} />;
+  return <Network size={size} />;
 }
 
-function StatusPill({ status }) {
-  if (status === "online") {
-    return (
-      <span className="pill status-online">
-        <i className="dot" /> Online
-      </span>
-    );
+async function apiFetch(path, options = {}) {
+  const res = await fetch(`${API}${path}`, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) msg = body.detail;
+    } catch {}
+    throw new Error(msg);
   }
-  if (status === "not_recently_seen") {
-    return (
-      <span
-        className="pill status-stale"
-        title="Missed the most recent presence check; may be sleeping"
-      >
-        <i className="dot" /> Not recently seen
-      </span>
-    );
-  }
+  return res.json();
+}
+
+function ConfirmModal({ open, title, message, confirmLabel, onConfirm, onCancel }) {
+  if (!open) return null;
   return (
-    <span className="pill status-offline">
-      <i className="dot" /> Offline
-    </span>
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-title" onClick={onCancel}>
+      <div className="modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h3 id="confirm-title">{title}</h3>
+          <button type="button" className="icon-btn" aria-label="Close dialog" onClick={onCancel}>
+            <X size={16} />
+          </button>
+        </div>
+        <p className="muted" style={{ margin: 0, lineHeight: 1.5 }}>{message}</p>
+        <div className="modal-actions">
+          <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button>
+          <button type="button" className="btn btn-danger" onClick={onConfirm}>{confirmLabel}</button>
+        </div>
+      </div>
+    </div>
   );
 }
 
-function TrustPill({ trust }) {
-  if (trust === "trusted") {
-    return (
-      <span className="pill trust-trusted">
-        <Shield size={11} /> Trusted
-      </span>
-    );
-  }
-  if (trust === "ignored") {
-    return (
-      <span className="pill trust-ignored">
-        <Ban size={11} /> Ignored
-      </span>
-    );
-  }
-  return <span className="pill trust-unknown">Unknown</span>;
+function TopologyCanvas({ topology }) {
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef(null);
+
+  const layout = useMemo(() => {
+    const nodes = topology?.nodes || [];
+    const gw = nodes.find((n) => n.kind === "gateway") || nodes[0];
+    const rest = nodes.filter((n) => !gw || n.id !== gw.id);
+    const w = 860;
+    const h = 420;
+    const cx = w / 2;
+    const cy = h / 2;
+    const positioned = [];
+    if (gw) positioned.push({ ...gw, x: cx, y: cy });
+    const rx = Math.min(310, Math.max(190, rest.length * 44));
+    const ry = 140;
+    rest.forEach((n, i) => {
+      const ang = (2 * Math.PI * i) / Math.max(rest.length, 1) - Math.PI / 2;
+      positioned.push({ ...n, x: cx + Math.cos(ang) * rx, y: cy + Math.sin(ang) * ry });
+    });
+    const map = new Map(positioned.map((n) => [n.id, n]));
+    const edges = (topology?.edges || []).map((e) => ({ a: map.get(e.from), b: map.get(e.to) })).filter((e) => e.a && e.b);
+    return { w, h, positioned, edges };
+  }, [topology]);
+
+  return (
+    <>
+      <div className="topo-toolbar">
+        <span className="muted small">
+          {topology?.subnet ? `${topology.interface} · ${topology.subnet} · ${(topology.nodes || []).length} hosts on this network` : "Waiting for subnet data…"}
+        </span>
+        <div className="topo-controls">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.15).toFixed(2)))} aria-label="Zoom out"><ZoomOut size={14} /></button>
+          <span className="mono small muted">{Math.round(zoom * 100)}%</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setZoom((z) => Math.min(2.2, +(z + 0.15).toFixed(2)))} aria-label="Zoom in"><ZoomIn size={14} /></button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }} aria-label="Reset view"><Maximize2 size={14} /></button>
+        </div>
+      </div>
+      <div
+        className="topo-viewport"
+        onPointerDown={(e) => { dragRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y }; e.currentTarget.setPointerCapture(e.pointerId); }}
+        onPointerMove={(e) => { if (dragRef.current) setPan({ x: e.clientX - dragRef.current.x, y: e.clientY - dragRef.current.y }); }}
+        onPointerUp={() => { dragRef.current = null; }}
+      >
+        <svg className="topo-svg" viewBox={`0 0 ${layout.w} ${layout.h}`}>
+          <g transform={`translate(${pan.x} ${pan.y}) translate(${layout.w / 2} ${layout.h / 2}) scale(${zoom}) translate(${-layout.w / 2} ${-layout.h / 2})`}>
+            {layout.edges.map((e, i) => (
+              <line key={i} className="topo-edge" x1={e.a.x} y1={e.a.y} x2={e.b.x} y2={e.b.y} strokeDasharray={e.b.status === "offline" ? "4 4" : undefined} />
+            ))}
+            {layout.positioned.map((n) => (
+              <g key={n.id} transform={`translate(${n.x - 68} ${n.y - 28})`} opacity={n.status === "offline" ? 0.62 : 1}>
+                <rect
+                  width="136"
+                  height="56"
+                  rx="10"
+                  className={`topo-box ${n.kind === "gateway" ? "topo-gw" : n.trust_status === "trusted" ? "topo-trusted" : n.trust_status === "unknown" ? "topo-unknown" : ""}`}
+                />
+                <text x="12" y="21" className="topo-title">{(n.label || "Host").slice(0, 18)}</text>
+                <text x="12" y="36" className="topo-ip">{n.ip || "—"}</text>
+                <text x="12" y="48" className="topo-sub">{n.kind === "gateway" ? "gateway" : STATUS_LABELS[n.status] || n.status}</text>
+              </g>
+            ))}
+          </g>
+        </svg>
+      </div>
+      <div className="topo-note">{topology?.relationship_note}</div>
+    </>
+  );
 }
 
 function App() {
-  const [theme, setTheme] = useState(() => localStorage.getItem("netscope_theme") || "dark");
-  const [devices, setDevices] = useState([]);
-  const [scans, setScans] = useState([]);
-  const [network, setNetwork] = useState(null);
-  const [topoData, setTopoData] = useState(null);
-  const [status, setStatus] = useState({ running: false, stages: {}, progress: 0, monitor: null });
+  const [theme, setTheme] = useState(() => localStorage.getItem("netscope-theme") || "dark");
   const [tab, setTab] = useState("devices");
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [network, setNetwork] = useState(null);
+  const [devices, setDevices] = useState([]);
+  const [trusted, setTrusted] = useState([]);
+  const [alerts, setAlerts] = useState([]);
+  const [scans, setScans] = useState([]);
+  const [topology, setTopology] = useState(null);
+  const [config, setConfig] = useState(null);
+  const [status, setStatus] = useState(null);
+  const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
-  const [error, setError] = useState("");
-  const [selectedId, setSelectedId] = useState(null);
-  const [selectedDetail, setSelectedDetail] = useState(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-
-  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
-  const [vendorFilter, setVendorFilter] = useState("all");
   const [trustFilter, setTrustFilter] = useState("all");
-  const [onlyNew, setOnlyNew] = useState(false);
-  const [onlyPorts, setOnlyPorts] = useState(false);
   const [sortBy, setSortBy] = useState("ip");
   const [sortDir, setSortDir] = useState("asc");
+  const [alertFilter, setAlertFilter] = useState("active");
+  const [bannerDismissedId, setBannerDismissedId] = useState(null);
+  const [clearConfirm, setClearConfirm] = useState(false);
+  const [removeTrustedTarget, setRemoveTrustedTarget] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [detailDraft, setDetailDraft] = useState({ custom_name: "", device_type: "unknown", trust_status: "unknown", notes: "" });
+  const [trustedForm, setTrustedForm] = useState({ mac: "", custom_name: "", device_type: "computer", notes: "" });
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("netscope_theme", theme);
+    localStorage.setItem("netscope-theme", theme);
   }, [theme]);
 
-  const apiGet = useCallback(async (path) => {
-    const r = await fetch(API + path);
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || `Request failed (${r.status})`);
-    return data;
+  const loadAll = useCallback(async () => {
+    try {
+      const [net, devs, tr, al, sc, topo, cfg, st] = await Promise.all([
+        apiFetch("/network").catch(() => null),
+        apiFetch("/devices"),
+        apiFetch("/trusted-devices"),
+        apiFetch("/alerts"),
+        apiFetch("/scans"),
+        apiFetch("/topology"),
+        apiFetch("/config"),
+        apiFetch("/status"),
+      ]);
+      if (net) setNetwork(net);
+      setDevices(devs);
+      setTrusted(tr);
+      setAlerts(al);
+      setScans(sc);
+      setTopology(topo);
+      setConfig(cfg);
+      setStatus(st);
+      setError(null);
+    } catch (err) {
+      setError(err.message);
+    }
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    try {
-      const [d, s, n, st, tp] = await Promise.all([
-        apiGet("/devices"),
-        apiGet("/scans"),
-        apiGet("/network").catch((e) => ({ _error: e.message })),
-        apiGet("/status"),
-        apiGet("/topology").catch(() => null),
-      ]);
-      setDevices(d);
-      setScans(s);
-      if (n && n._error) {
-        setError(n._error);
-      } else {
-        setNetwork(n);
-        setError("");
-      }
-      setStatus(st);
-      if (tp) setTopoData(tp);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setInitialLoading(false);
-    }
-  }, [apiGet]);
-
-  const openDevice = useCallback(
-    async (idOrIp, silent = false) => {
-      setSelectedId(idOrIp);
-      if (!silent) setDetailLoading(true);
-      try {
-        const detail = await apiGet(`/device/${encodeURIComponent(idOrIp)}`);
-        setSelectedDetail(detail);
-      } catch (e) {
-        if (!silent) setError(e.message);
-      } finally {
-        if (!silent) setDetailLoading(false);
-      }
-    },
-    [apiGet]
-  );
-
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
+    loadAll();
+    const id = setInterval(loadAll, status?.running ? 1500 : 4000);
+    return () => clearInterval(id);
+  }, [loadAll, status?.running]);
 
-  // Keep open modal synced with live status & events
-  useEffect(() => {
-    if (!selectedId) return;
-    openDevice(selectedId, true);
-  }, [status.monitor?.last_check_at, selectedId, openDevice]);
+  const unackAlerts = useMemo(() => alerts.filter((a) => !a.acknowledged), [alerts]);
+  const visibleAlerts = useMemo(() => (alertFilter === "active" ? unackAlerts : alerts), [alertFilter, alerts, unackAlerts]);
+  const bannerAlert = unackAlerts.find((a) => a.id !== bannerDismissedId) || null;
 
-  // Fast polling: 1.2s during deep scans, 2.5s when live monitor is active, 6s when paused
-  const wasRunningRef = useRef(false);
-  const monitorEnabled = status.monitor?.enabled ?? true;
-
-  useEffect(() => {
-    const intervalMs = status.running ? 1200 : monitorEnabled ? 2500 : 6000;
-    const timer = setInterval(async () => {
-      if (status.running) {
-        try {
-          const st = await apiGet("/status");
-          setStatus(st);
-          if (!st.running && wasRunningRef.current) {
-            wasRunningRef.current = false;
-            await refreshAll();
-            if (st.last_status === "completed") {
-              setNotice({ type: "success", text: "Network scan completed successfully." });
-            } else if (st.last_status === "partial") {
-              setNotice({
-                type: "warning",
-                text: "Scan finished with partial warnings. Check scan history for details.",
-              });
-            } else if (st.last_status === "cancelled") {
-              setNotice({ type: "warning", text: "Network scan was cancelled." });
-            } else if (st.last_status === "failed") {
-              setNotice({ type: "error", text: st.error || "Network scan failed." });
-            }
-          }
-        } catch {
-          // ignore transient poll failures
-        }
-      } else {
-        refreshAll();
-      }
-    }, intervalMs);
-    wasRunningRef.current = Boolean(status.running);
-    return () => clearInterval(timer);
-  }, [status.running, monitorEnabled, apiGet, refreshAll]);
-
-  async function startScan() {
-    setBusy(true);
-    setError("");
-    setNotice(null);
-    try {
-      await apiGet("/health");
-      const r = await fetch(API + "/scan", { method: "POST" });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.detail || "Unable to start scan");
-      const st = await apiGet("/status");
-      setStatus(st);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function cancelScan() {
-    try {
-      const r = await fetch(API + "/scan/cancel", { method: "POST" });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.detail || "Unable to cancel scan");
-      setNotice({ type: "warning", text: "Cancellation requested — stopping active scanner..." });
-    } catch (e) {
-      setError(e.message);
-    }
-  }
-
-  async function toggleMonitor() {
-    try {
-      const next = !monitorEnabled;
-      const r = await fetch(API + "/monitor", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: next }),
-      });
-      const mon = await r.json();
-      if (!r.ok) throw new Error(mon.detail || "Failed to update live monitor");
-      setStatus((prev) => ({ ...prev, monitor: mon }));
-      setNotice({
-        type: next ? "success" : "warning",
-        text: next
-          ? `Live presence monitor resumed (every ${mon.interval_seconds}s).`
-          : "Live presence monitor paused.",
-      });
-    } catch (e) {
-      setError(e.message);
-    }
-  }
-
-  async function updateDevice(deviceId, patch) {
-    const r = await fetch(`${API}/device/${encodeURIComponent(deviceId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.detail || "Failed to update device");
-    setSelectedDetail(j);
-    setDevices((prev) => prev.map((d) => (d.id === j.id ? { ...d, ...j } : d)));
-    setNotice({ type: "success", text: `Updated ${j.display_name}` });
-    return j;
-  }
-
-  const manufacturers = useMemo(() => {
-    const set = new Set();
-    devices.forEach((d) => {
-      if (d.vendor) set.add(d.vendor);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [devices]);
-
-  const summary = useMemo(() => {
-    const total = devices.length;
+  const stats = useMemo(() => {
     const online = devices.filter((d) => d.status === "online").length;
-    const stale = devices.filter((d) => d.status === "not_recently_seen").length;
-    const hardOffline = devices.filter((d) => d.status === "offline").length;
-    const offline = stale + hardOffline;
-    const newCount = devices.filter((d) => d.is_new).length;
-    const withPorts = devices.filter((d) => (d.ports || []).length > 0).length;
-    const totalPorts = devices.reduce((acc, d) => acc + (d.ports || []).length, 0);
-    const lastSuccess = scans.find((s) => s.status === "completed" || s.status === "partial");
-    return { total, online, offline, stale, hardOffline, newCount, withPorts, totalPorts, lastSuccess };
-  }, [devices, scans]);
+    const offline = devices.filter((d) => d.status === "offline").length;
+    const trustedCount = devices.filter((d) => d.trust_status === "trusted").length;
+    const ports = devices.reduce((sum, d) => sum + (d.ports?.length || 0), 0);
+    return { total: devices.length, online, offline, trustedCount, ports, alerts: unackAlerts.length };
+  }, [devices, unackAlerts.length]);
 
   const filteredDevices = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = search.trim().toLowerCase();
     const list = devices.filter((d) => {
-      if (q) {
-        const haystack = [
-          d.display_name,
-          d.custom_name,
-          d.hostname,
-          d.ip,
-          d.mac,
-          d.vendor,
-          d.os_guess,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        if (!haystack.includes(q)) return false;
-      }
       if (statusFilter !== "all" && d.status !== statusFilter) return false;
       if (typeFilter !== "all" && d.device_type !== typeFilter) return false;
-      if (vendorFilter !== "all") {
-        if (vendorFilter === "__unknown__" && d.vendor) return false;
-        if (vendorFilter !== "__unknown__" && d.vendor !== vendorFilter) return false;
-      }
       if (trustFilter !== "all" && d.trust_status !== trustFilter) return false;
-      if (onlyNew && !d.is_new) return false;
-      if (onlyPorts && !(d.ports || []).length) return false;
-      return true;
+      if (!q) return true;
+      return [d.display_name, d.ip, d.mac, d.vendor, d.hostname].filter(Boolean).join(" ").toLowerCase().includes(q);
     });
-
     const dir = sortDir === "asc" ? 1 : -1;
     return [...list].sort((a, b) => {
       if (sortBy === "ip") return (ipToNum(a.ip) - ipToNum(b.ip)) * dir;
       if (sortBy === "ports") return ((a.ports?.length || 0) - (b.ports?.length || 0)) * dir;
-      if (sortBy === "last_seen") {
-        return (new Date(a.last_seen || 0) - new Date(b.last_seen || 0)) * dir;
-      }
-      const val = (x) => {
-        if (sortBy === "name") return (x.display_name || "").toLowerCase();
-        if (sortBy === "mac") return (x.mac || "").toLowerCase();
-        if (sortBy === "vendor") return (x.vendor || "zzz").toLowerCase();
-        if (sortBy === "type") return (x.device_type || "").toLowerCase();
-        if (sortBy === "status") return (x.status || "").toLowerCase();
-        return "";
-      };
-      return val(a).localeCompare(val(b)) * dir;
+      if (sortBy === "last_seen") return (new Date(a.last_seen).getTime() - new Date(b.last_seen).getTime()) * dir;
+      const getVal = (x) => (sortBy === "name" ? x.display_name : x[sortBy] || "").toString().toLowerCase();
+      return getVal(a).localeCompare(getVal(b)) * dir;
     });
-  }, [
-    devices,
-    query,
-    statusFilter,
-    typeFilter,
-    vendorFilter,
-    trustFilter,
-    onlyNew,
-    onlyPorts,
-    sortBy,
-    sortDir,
-  ]);
+  }, [devices, search, statusFilter, typeFilter, trustFilter, sortBy, sortDir]);
 
-  function toggleSort(col) {
-    if (sortBy === col) {
-      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    } else {
-      setSortBy(col);
-      setSortDir("asc");
+  const toggleSort = (col) => {
+    if (sortBy === col) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    else { setSortBy(col); setSortDir("asc"); }
+  };
+
+  const SortTh = ({ col, children }) => (
+    <th className="sortable" onClick={() => toggleSort(col)}>
+      <span className="sort-inner">
+        {children}
+        {sortBy === col && (sortDir === "asc" ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+      </span>
+    </th>
+  );
+
+  const openDevice = async (dev) => {
+    try {
+      const full = await apiFetch(`/device/${encodeURIComponent(dev.id)}`);
+      setDetail(full);
+      setDetailDraft({
+        custom_name: full.custom_name || "",
+        device_type: full.device_type || "unknown",
+        trust_status: full.trust_status || "unknown",
+        notes: full.notes || "",
+      });
+    } catch (err) {
+      setError(err.message);
     }
-  }
+  };
 
-  function clearFilters() {
-    setQuery("");
-    setStatusFilter("all");
-    setTypeFilter("all");
-    setVendorFilter("all");
-    setTrustFilter("all");
-    setOnlyNew(false);
-    setOnlyPorts(false);
-  }
+  const saveDevice = async () => {
+    if (!detail) return;
+    try {
+      const updated = await apiFetch(`/device/${encodeURIComponent(detail.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(detailDraft),
+      });
+      setDetail(updated);
+      setNotice(`Saved changes for ${updated.display_name}.`);
+      loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
 
-  const hasActiveFilters =
-    query ||
-    statusFilter !== "all" ||
-    typeFilter !== "all" ||
-    vendorFilter !== "all" ||
-    trustFilter !== "all" ||
-    onlyNew ||
-    onlyPorts;
+  const handleToggleMonitor = async () => {
+    if (!status) return;
+    await apiFetch("/monitor", { method: "POST", body: JSON.stringify({ enabled: !status.monitor.enabled }) });
+    loadAll();
+  };
 
-  const localHost = network?.local_host;
-  const stageEntries = Object.entries(status.stages || {});
-  const monitor = status.monitor;
+  const handleDeepScan = async () => {
+    try {
+      await apiFetch("/scan", { method: "POST" });
+      loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleCancelScan = async () => {
+    await apiFetch("/scan/cancel", { method: "POST" });
+    loadAll();
+  };
+
+  const handleClearLogs = async () => {
+    setClearConfirm(false);
+    try {
+      const res = await apiFetch("/scans", { method: "DELETE" });
+      setNotice(`Cleared ${res.deleted_count} scan log entries.`);
+      loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleResolveAlert = async (alertId, resolution) => {
+    try {
+      await apiFetch(`/alerts/${alertId}`, { method: "PATCH", body: JSON.stringify({ resolution }) });
+      setNotice(`Alert marked as ${resolution}.`);
+      loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleTrustSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await apiFetch("/trusted-devices", { method: "POST", body: JSON.stringify(trustedForm) });
+      setTrustedForm({ mac: "", custom_name: "", device_type: "computer", notes: "" });
+      setNotice("Trusted home device saved. It will auto-reconnect without alerts.");
+      loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleConfirmRemoveTrusted = async () => {
+    if (!removeTrustedTarget) return;
+    const mac = removeTrustedTarget.mac;
+    setRemoveTrustedTarget(null);
+    try {
+      await apiFetch(`/trusted-devices/${encodeURIComponent(mac)}`, { method: "DELETE" });
+      setNotice(`Removed ${mac} from trusted devices.`);
+      loadAll();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const navItems = [
+    { id: "devices", label: "Connected network", icon: Network, count: devices.length },
+    { id: "trusted", label: "Trusted devices", icon: ShieldCheck, count: trusted.length },
+    { id: "alerts", label: "Alerts", icon: AlertTriangle, count: unackAlerts.length, alert: unackAlerts.length > 0 },
+    { id: "topology", label: "Topology", icon: Activity },
+    { id: "history", label: "Scan history", icon: Clock3 },
+    { id: "config", label: "Configuration", icon: Settings2 },
+  ];
+
+  const selectTab = (id) => {
+    setTab(id);
+    setDrawerOpen(false);
+  };
+
+  const lastScan = scans[0] || null;
 
   return (
     <div className="app">
-      <aside className="sidebar">
+      <header className="mobile-topbar">
+        <button type="button" className="icon-btn" aria-label="Open navigation" onClick={() => setDrawerOpen(true)}>
+          <Menu size={19} />
+        </button>
+        <div className="mobile-topbar-brand">
+          <Network size={18} />
+          <span>NetScope</span>
+        </div>
+        <button type="button" className="icon-btn" aria-label="View alerts" onClick={() => selectTab("alerts")}>
+          <Bell size={18} />
+          {unackAlerts.length > 0 && <span className="badge-dot">{unackAlerts.length}</span>}
+        </button>
+      </header>
+
+      {drawerOpen && <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)} />}
+
+      <aside className={`sidebar ${drawerOpen ? "open" : ""}`}>
         <div className="brand">
-          <div className="brandicon">
-            <Network size={22} />
-          </div>
-          <div>
+          <div className="brand-icon"><Network size={20} /></div>
+          <div className="brand-text">
             <b>NetScope</b>
-            <small>LOCAL NETWORK INTELLIGENCE</small>
+            <small>LAN Intelligence</small>
           </div>
+          <button type="button" className="icon-btn mobile-only" aria-label="Close navigation" onClick={() => setDrawerOpen(false)}>
+            <X size={16} />
+          </button>
         </div>
 
-        <div className="navlabel">MONITORING</div>
-        {[
-          ["devices", "Devices", Laptop],
-          ["topology", "Topology", Network],
-          ["history", "Scan history", Clock3],
-        ].map(([id, label, Icon]) => (
-          <button
-            key={id}
-            className={"nav " + (tab === id ? "active" : "")}
-            onClick={() => setTab(id)}
-          >
-            <Icon size={17} />
-            <span>{label}</span>
-          </button>
-        ))}
+        <div className="nav-label">Monitoring</div>
+        <nav className="nav-list" aria-label="Primary navigation">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`nav-item ${tab === item.id ? "active" : ""}`}
+                onClick={() => selectTab(item.id)}
+              >
+                <Icon size={16} />
+                <span className="label">{item.label}</span>
+                {item.count !== undefined && (
+                  <span className={`nav-count ${item.alert ? "nav-count-alert" : ""}`}>{item.count}</span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
         <div className="side-section">
-          <div className="navlabel">APPEARANCE</div>
+          <div className="nav-label">Appearance</div>
           <button
+            type="button"
             className="theme-btn"
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
           >
             {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-            <span>{theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}</span>
+            <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
           </button>
         </div>
 
-        <div className="sidebottom">
-          <Shield size={16} /> Private LAN scanner
-          <br />
-          <small>
-            Restricted to the authorized local IPv4 subnet. Only scan networks you own or are
-            authorized to assess.
-          </small>
+        <div className="side-bottom">
+          <strong><ShieldCheck size={14} /> Connected subnet only</strong>
+          Shows online, idle, and offline hosts on your current subnet. Devices from other networks are hidden automatically.
         </div>
       </aside>
 
-      <main>
-        <header>
+      <main className="main">
+        <header className="page-header">
           <div>
-            <div className="eyebrow">NETWORK OVERVIEW</div>
-            <h1>
-              {tab === "devices"
-                ? "Discovered devices"
-                : tab === "topology"
-                ? "Network topology"
-                : "Scan history"}
-            </h1>
+            <div className="eyebrow">Network overview</div>
+            <h1>{navItems.find((n) => n.id === tab)?.label}</h1>
             <p className="subtitle">
-              {network?.interface
-                ? `${network.interface} · ${network.subnet} · Gateway ${
-                    network.gateway || "not detected"
-                  }`
-                : "Detecting network interface…"}
+              {network
+                ? `${network.interface} · ${network.subnet} · Gateway ${network.gateway || "none"}`
+                : "Resolving active network target…"}
             </p>
           </div>
-
-          <div className="actions">
-            <span
-              className={
-                "live " +
-                (status.running
-                  ? "scanning"
-                  : monitor?.enabled
-                  ? monitor.running
-                    ? "probing"
-                    : ""
-                  : "paused")
-              }
-              title={
-                monitor?.last_check_at
-                  ? `Last live check: ${fmtTime(monitor.last_check_at)}${
-                      monitor.error ? ` · Error: ${monitor.error}` : ""
-                    }`
-                  : "Live presence monitor"
-              }
-            >
-              <i />
-              {status.running
-                ? "Full scan running"
-                : monitor?.enabled
-                ? monitor.running
-                  ? "Checking presence…"
-                  : `Live · ${monitor.interval_seconds}s`
-                : "Live paused"}
+          <div className="header-actions">
+            <span className={`live-pill ${status?.running ? "scanning" : status?.monitor?.enabled ? "" : "paused"}`}>
+              <i className="dot" />
+              {status?.running
+                ? `Scanning ${status.progress}%`
+                : status?.monitor?.enabled
+                ? `Live · ${status.monitor.interval_seconds}s`
+                : "Paused"}
             </span>
-
-            <button
-              className="iconbtn"
-              onClick={toggleMonitor}
-              title={monitorEnabled ? "Pause live presence monitor" : "Resume live presence monitor"}
-            >
-              {monitorEnabled ? <Pause size={16} /> : <Play size={16} />}
+            <button type="button" className="icon-btn" aria-label={status?.monitor?.enabled ? "Pause live monitor" : "Resume live monitor"} onClick={handleToggleMonitor}>
+              {status?.monitor?.enabled ? <Pause size={15} /> : <Play size={15} />}
             </button>
-
-            <button className="iconbtn" onClick={refreshAll} title="Refresh data">
-              <RefreshCw size={17} />
+            <button type="button" className="icon-btn" aria-label="Refresh dashboard" onClick={loadAll}>
+              <RefreshCw size={15} />
             </button>
-
-            {status.running ? (
-              <button
-                className="cancelbtn"
-                onClick={cancelScan}
-                disabled={status.cancel_requested}
-              >
-                <Square size={15} />
-                {status.cancel_requested ? "Cancelling…" : "Cancel scan"}
+            {status?.running ? (
+              <button type="button" className="btn btn-danger" onClick={handleCancelScan}>
+                <Square size={14} /> Cancel
               </button>
             ) : (
-              <button className="scanbtn" disabled={busy} onClick={startScan}>
-                <Activity size={17} />
-                {busy ? "Starting…" : "Deep scan"}
+              <button type="button" className="btn btn-primary" onClick={handleDeepScan}>
+                <Activity size={15} /> Deep scan
               </button>
             )}
           </div>
         </header>
 
-        {error && (
-          <div className="banner banner-error">
-            <CircleAlert size={17} />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {monitor?.error && !error && (
-          <div className="banner banner-warning">
-            <AlertTriangle size={17} />
-            <span>Live presence monitor warning: {monitor.error}</span>
+        {(error || status?.monitor?.error) && (
+          <div className="banner banner-error" role="alert">
+            <div className="banner-text"><AlertTriangle size={16} /> <span>{error || status.monitor.error}</span></div>
+            {error && <button type="button" className="icon-btn" aria-label="Dismiss error" onClick={() => setError(null)}><X size={15} /></button>}
           </div>
         )}
 
         {notice && (
-          <div className={`banner banner-${notice.type}`}>
-            {notice.type === "success" ? (
-              <CheckCircle2 size={17} />
-            ) : notice.type === "warning" ? (
-              <AlertTriangle size={17} />
-            ) : (
-              <CircleAlert size={17} />
-            )}
-            <span>{notice.text}</span>
-            <button className="banner-close" onClick={() => setNotice(null)}>
-              <X size={14} />
-            </button>
+          <div className="banner banner-info" role="status">
+            <div className="banner-text"><ShieldCheck size={16} /> <span>{notice}</span></div>
+            <button type="button" className="icon-btn" aria-label="Dismiss notice" onClick={() => setNotice(null)}><X size={15} /></button>
           </div>
         )}
 
-        {(status.running || status.last_status === "partial" || status.last_status === "failed") &&
-          stageEntries.length > 0 && (
-            <section className="scan-progress panel">
-              <div className="scan-progress-top">
-                <div>
-                  <strong>
-                    {status.running
-                      ? `Deep scanning subnet — ${
-                          status.stages?.[status.current_stage]?.label || "Initializing"
-                        }`
-                      : `Last deep scan: ${status.last_status}`}
-                  </strong>
-                  <small>
-                    Started {fmtTime(status.started_at)} · Elapsed{" "}
-                    {fmtDuration(status.duration_seconds)}
-                    {status.finished_at ? ` · Finished ${fmtTime(status.finished_at)}` : ""}
-                  </small>
-                </div>
-                <span className="mono">{status.progress || 0}%</span>
-              </div>
-              <div className="progress-track">
-                <div
-                  className={`progress-fill ${status.last_status || ""}`}
-                  style={{ width: `${status.progress || 0}%` }}
-                />
-              </div>
-              <div className="stage-grid">
-                {stageEntries.map(([key, st]) => (
-                  <div key={key} className={`stage-chip st-${st.status}`}>
-                    <span className="stage-dot" />
-                    <div>
-                      <b>{st.label}</b>
-                      <small>{st.message || st.status}</small>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-        <section className="stats">
-          <Stat
-            icon={Laptop}
-            label="Total devices"
-            value={summary.total}
-            note="External LAN hosts discovered"
-          />
-          <Stat
-            icon={Wifi}
-            label="Currently online"
-            value={summary.online}
-            note={
-              monitor?.last_check_at
-                ? `Live check ${fmtTime(monitor.last_check_at)}`
-                : "Seen in latest check"
-            }
-          />
-          <Stat
-            icon={Clock3}
-            label="Offline / unseen"
-            value={summary.offline}
-            note={`${summary.hardOffline} offline · ${summary.stale} not recently seen`}
-          />
-          <Stat
-            icon={Tag}
-            label="New devices"
-            value={summary.newCount}
-            note="Newly discovered hosts"
-          />
-          <Stat
-            icon={Server}
-            label="Devices with open ports"
-            value={summary.withPorts}
-            note={`${summary.totalPorts} open TCP ports total`}
-          />
-          <Stat
-            icon={CheckCircle2}
-            label="Last deep scan"
-            value={
-              summary.lastSuccess
-                ? fmtTime(summary.lastSuccess.finished_at || summary.lastSuccess.started_at)
-                : "Never"
-            }
-            note={
-              summary.lastSuccess
-                ? `${summary.lastSuccess.status} · ${fmtDuration(
-                    summary.lastSuccess.duration_seconds
-                  )}`
-                : "Run Deep scan for ports & services"
-            }
-          />
-        </section>
-
-        {localHost && (
-          <section className="local-host-card panel">
-            <div className="local-host-head">
-              <div className="local-host-title">
-                <span className="deviceicon local">
-                  <Laptop size={18} />
-                </span>
-                <div>
-                  <div className="local-badges">
-                    <strong>{localHost.hostname || "Local machine"}</strong>
-                    <span className="pill pill-local">This device</span>
-                  </div>
-                  <small>
-                    Local host interfaces on {network?.subnet} are consolidated here and excluded
-                    from external device counts.
-                  </small>
-                </div>
-              </div>
+        {bannerAlert && (
+          <div className="banner banner-alert" role="status">
+            <div className="banner-text">
+              <AlertTriangle size={16} />
+              <span><strong>Unknown device alert:</strong> {bannerAlert.message}</span>
             </div>
-            <div className="local-ifaces">
-              {(localHost.subnet_interfaces || []).map((iface) => (
-                <div key={`${iface.interface}-${iface.ip}`} className="local-iface-chip">
-                  <span className="mono">
-                    <b>{iface.interface}</b> · {iface.ip}
-                  </span>
-                  <small className="mono">
-                    {iface.mac || "MAC unavailable"}
-                    {iface.selected ? " · active scan interface" : " · same subnet"}
-                  </small>
+            <div className="banner-actions">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => handleResolveAlert(bannerAlert.id, "trusted")}>
+                Trust &amp; save
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => selectTab("alerts")}>
+                Review ({unackAlerts.length})
+              </button>
+              <button type="button" className="icon-btn" aria-label="Close notification" onClick={() => setBannerDismissedId(bannerAlert.id)}>
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {status?.running && (
+          <section className="panel scan-progress">
+            <div className="scan-top">
+              <strong>Deep scan running ({status.progress}%)</strong>
+              <span className="mono muted small">{fmtDuration(status.duration_seconds)}</span>
+            </div>
+            <div className="progress-track">
+              <div className="progress-fill" style={{ width: `${status.progress}%` }} />
+            </div>
+            <div className="stage-grid">
+              {Object.entries(status.stages || {}).map(([key, st]) => (
+                <div key={key} className={`stage-chip st-${st.status}`}>
+                  <b>{st.label}</b>
+                  <small>{st.message || st.status}</small>
                 </div>
               ))}
             </div>
@@ -734,730 +579,458 @@ function App() {
         )}
 
         {tab === "devices" && (
-          <section className="panel">
-            <div className="panelhead">
-              <div>
-                <h2>Network devices</h2>
-                <p>
-                  Showing {filteredDevices.length} of {devices.length} external LAN hosts. Online
-                  presence updates automatically every {monitor?.interval_seconds || 15}s.
-                </p>
+          <>
+            <section className="stats-grid" aria-label="Network summary metrics">
+              <div className="stat-card">
+                <div className="stat-head"><span>On this network</span><Network size={14} /></div>
+                <div className="stat-val">{stats.total}</div>
+                <div className="stat-sub">{network?.subnet || "Current subnet"}</div>
               </div>
-              <div className="search">
-                <Search size={16} />
-                <input
-                  placeholder="Search name, IP, MAC, manufacturer…"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
+              <div className="stat-card">
+                <div className="stat-head"><span>Online now</span><Activity size={14} /></div>
+                <div className="stat-val">{stats.online}</div>
+                <div className="stat-sub">Actively responding</div>
               </div>
-            </div>
+              <div className="stat-card">
+                <div className="stat-head"><span>Offline / idle</span><Clock3 size={14} /></div>
+                <div className="stat-val">{stats.total - stats.online}</div>
+                <div className="stat-sub">{stats.offline} offline on subnet</div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-head"><span>Trusted saved</span><ShieldCheck size={14} /></div>
+                <div className="stat-val">{stats.trustedCount}</div>
+                <div className="stat-sub">Auto-reconnect enabled</div>
+              </div>
+              <button type="button" className="stat-card stat-btn" onClick={() => selectTab("alerts")}>
+                <div className="stat-head"><span>Unknown alerts</span><AlertTriangle size={14} /></div>
+                <div className="stat-val">{stats.alerts}</div>
+                <div className="stat-sub">Tap to review &amp; respond</div>
+              </button>
+              <div className="stat-card">
+                <div className="stat-head"><span>Last deep scan</span><Cpu size={14} /></div>
+                <div className="stat-val">{lastScan ? fmtTime(lastScan.started_at) : "None"}</div>
+                <div className="stat-sub">{lastScan ? `${lastScan.status} · ${fmtDuration(lastScan.duration_seconds)}` : "Run a scan"}</div>
+              </div>
+            </section>
 
-            <div className="filterbar">
-              <div className="filter-group">
-                <Filter size={14} className="muted-icon" />
-                <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            {network?.local_host && (
+              <section className="panel local-host-bar">
+                <div className="local-host-left">
+                  <div className="device-icon"><Laptop size={15} /></div>
+                  <div>
+                    <strong>{network.local_host.hostname}</strong> <span className="muted">· This host</span>
+                    <div className="subtle small">
+                      Showing all online, idle, and offline hosts on {network.subnet}. Devices from other networks are hidden.
+                    </div>
+                  </div>
+                </div>
+                <div className="local-host-right mono small">
+                  <span>{network.interface}</span>
+                  <span>·</span>
+                  <span>{network.local_host.primary_ip || "—"}</span>
+                </div>
+              </section>
+            )}
+
+            <section className="panel">
+              <div className="panel-head">
+                <div>
+                  <h2>Devices on {network?.subnet || "connected network"}</h2>
+                  <p>Showing {filteredDevices.length} of {devices.length} hosts (online, idle, and offline).</p>
+                </div>
+                <label className="search-box">
+                  <Search size={14} />
+                  <input
+                    type="search"
+                    placeholder="Search name, IP, MAC, vendor"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="filter-bar">
+                <select className="filter-select" aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                   <option value="all">All statuses</option>
                   <option value="online">Online</option>
-                  <option value="not_recently_seen">Not recently seen</option>
+                  <option value="not_recently_seen">Idle</option>
                   <option value="offline">Offline</option>
                 </select>
-                <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-                  <option value="all">All device types</option>
-                  {Object.entries(DEVICE_TYPE_LABELS).map(([k, lbl]) => (
-                    <option key={k} value={k}>
-                      {lbl}
-                    </option>
-                  ))}
+                <select className="filter-select" aria-label="Filter by type" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+                  <option value="all">All types</option>
+                  {Object.entries(DEVICE_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                 </select>
-                <select value={vendorFilter} onChange={(e) => setVendorFilter(e.target.value)}>
-                  <option value="all">All manufacturers</option>
-                  <option value="__unknown__">Unknown manufacturer</option>
-                  {manufacturers.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-                <select value={trustFilter} onChange={(e) => setTrustFilter(e.target.value)}>
+                <select className="filter-select" aria-label="Filter by trust" value={trustFilter} onChange={(e) => setTrustFilter(e.target.value)}>
                   <option value="all">All trust levels</option>
-                  {Object.entries(TRUST_LABELS).map(([k, lbl]) => (
-                    <option key={k} value={k}>
-                      {lbl}
-                    </option>
-                  ))}
+                  <option value="trusted">Trusted</option>
+                  <option value="unknown">Unknown</option>
+                  <option value="ignored">Ignored</option>
                 </select>
               </div>
 
-              <div className="filter-toggles">
-                <button
-                  className={"chip-toggle " + (onlyNew ? "active" : "")}
-                  onClick={() => setOnlyNew((v) => !v)}
-                >
-                  New devices
-                </button>
-                <button
-                  className={"chip-toggle " + (onlyPorts ? "active" : "")}
-                  onClick={() => setOnlyPorts((v) => !v)}
-                >
-                  Has open ports
-                </button>
-                {hasActiveFilters && (
-                  <button className="chip-reset" onClick={clearFilters}>
-                    <RotateCcw size={12} /> Reset
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {initialLoading ? (
-              <div className="skeleton-list">
-                {[1, 2, 3, 4].map((n) => (
-                  <div key={n} className="skeleton-row" />
-                ))}
-              </div>
-            ) : (
-              <div className="tablewrap">
+              <div className="desktop-table table-wrap">
                 <table>
                   <thead>
                     <tr>
-                      <SortHeader label="DEVICE" col="name" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortHeader label="IP ADDRESS" col="ip" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortHeader label="MAC ADDRESS" col="mac" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortHeader label="MANUFACTURER" col="vendor" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortHeader label="DEVICE TYPE" col="type" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortHeader label="STATUS" col="status" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortHeader label="OPEN PORTS" col="ports" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
-                      <SortHeader label="LAST SEEN" col="last_seen" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+                      <SortTh col="name">Device</SortTh>
+                      <SortTh col="ip">IP</SortTh>
+                      <SortTh col="mac">MAC</SortTh>
+                      <SortTh col="vendor">Vendor</SortTh>
+                      <SortTh col="ports">Ports</SortTh>
+                      <SortTh col="status">Status</SortTh>
+                      <SortTh col="trust_status">Trust</SortTh>
+                      <SortTh col="last_seen">Last seen</SortTh>
+                      <th>Action</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredDevices.map((d) => (
-                      <tr
-                        key={d.id}
-                        onClick={() => openDevice(d.id)}
-                        className={
-                          "clickrow " +
-                          (d.trust_status === "ignored" ? "row-ignored " : "") +
-                          (d.trust_status === "trusted" ? "row-trusted " : "")
-                        }
-                      >
-                        <td>
-                          <div className="devname">
-                            <span className={"deviceicon " + (d.is_gateway ? "gateway" : "")}>
-                              <DeviceTypeIcon type={d.device_type} size={16} />
-                            </span>
-                            <div>
-                              <div className="devname-top">
-                                <b>{d.display_name}</b>
-                                {d.is_gateway && <span className="pill pill-gw">Gateway</span>}
-                                {d.is_new && <span className="pill pill-new">New</span>}
-                                <TrustPill trust={d.trust_status} />
+                    {filteredDevices.length === 0 ? (
+                      <tr><td colSpan={9} className="empty-cell">No devices recorded yet on {network?.subnet || "this network"}.</td></tr>
+                    ) : (
+                      filteredDevices.map((d) => (
+                        <tr key={d.id} className="click-row" onClick={() => openDevice(d)}>
+                          <td>
+                            <div className="device-cell">
+                              <div className={`device-icon ${d.is_gateway ? "gateway" : ""}`}>
+                                <DeviceIcon type={d.device_type} />
                               </div>
-                              <small>
-                                {d.hostname && d.hostname !== d.display_name
-                                  ? d.hostname
-                                  : d.os_guess || "Hostname unknown"}
-                              </small>
+                              <div>
+                                <div className="device-title">{d.display_name}</div>
+                                <div className="device-sub">{DEVICE_TYPE_LABELS[d.device_type] || "Unknown"}{d.is_gateway ? " · Gateway" : ""}{d.auto_reconnected ? " · Auto-reconnected" : ""}</div>
+                              </div>
                             </div>
-                          </div>
-                        </td>
-                        <td className="mono">{d.ip}</td>
-                        <td className="mono">{d.mac || "Unknown"}</td>
-                        <td>{d.vendor || "Unknown"}</td>
-                        <td>{DEVICE_TYPE_LABELS[d.device_type] || "Unknown"}</td>
-                        <td>
-                          <StatusPill status={d.status} />
-                        </td>
-                        <td className="mono">
-                          {(d.ports || []).length ? (
-                            <span className="ports-cell" title={d.ports.join(", ")}>
-                              {d.ports.slice(0, 5).join(", ")}
-                              {d.ports.length > 5 ? ` +${d.ports.length - 5}` : ""}
+                          </td>
+                          <td className="mono">{d.ip}</td>
+                          <td className="mono muted">{d.mac || "—"}</td>
+                          <td className="muted">{d.vendor || "Unknown"}</td>
+                          <td className="mono muted">{d.ports?.length ? d.ports.slice(0, 3).join(", ") + (d.ports.length > 3 ? ` +${d.ports.length - 3}` : "") : "—"}</td>
+                          <td>
+                            <span className={`status-text ${STATUS_CLASS[d.status] || "idle"}`}>
+                              {STATUS_LABELS[d.status] || d.status}
                             </span>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                        <td>{fmtTime(d.last_seen)}</td>
-                      </tr>
-                    ))}
-                    {!filteredDevices.length && (
-                      <tr>
-                        <td colSpan="8" className="empty">
-                          {devices.length
-                            ? "No devices match the current search or filters."
-                            : "Waiting for live presence check or deep scan…"}
-                        </td>
-                      </tr>
+                          </td>
+                          <td><span className={`trust-text ${d.trust_status}`}>{d.trust_status}</span></td>
+                          <td className="mono muted">{fmtTime(d.last_seen)}</td>
+                          <td>
+                            <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); openDevice(d); }}>
+                              Inspect
+                            </button>
+                          </td>
+                        </tr>
+                      ))
                     )}
                   </tbody>
                 </table>
               </div>
-            )}
+
+              <div className="mobile-cards">
+                {filteredDevices.length === 0 ? (
+                  <div className="empty-cell">No devices recorded yet on this network.</div>
+                ) : (
+                  filteredDevices.map((d) => (
+                    <div key={d.id} className="mobile-card">
+                      <div className="mobile-card-top">
+                        <div className="device-cell">
+                          <div className={`device-icon ${d.is_gateway ? "gateway" : ""}`}><DeviceIcon type={d.device_type} /></div>
+                          <div>
+                            <div className="device-title">{d.display_name}</div>
+                            <div className="device-sub mono">{d.ip}</div>
+                          </div>
+                        </div>
+                        <span className={`status-text ${STATUS_CLASS[d.status] || "idle"}`}>
+                          {STATUS_LABELS[d.status] || d.status}
+                        </span>
+                      </div>
+                      <div className="mobile-card-grid">
+                        <div><span>MAC</span><b className="mono">{d.mac || "—"}</b></div>
+                        <div><span>Trust</span><b className={`trust-text ${d.trust_status}`}>{d.trust_status}</b></div>
+                        <div><span>Vendor</span><b>{d.vendor || "Unknown"}</b></div>
+                        <div><span>Last seen</span><b className="mono">{fmtTime(d.last_seen)}</b></div>
+                      </div>
+                      <div className="mobile-card-actions">
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => openDevice(d)}>Inspect</button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+          </>
+        )}
+
+        {tab === "trusted" && (
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>Trusted home devices</h2>
+                <p>Saved devices persist across disconnects and auto-reconnect without triggering unknown-device alerts.</p>
+              </div>
+            </div>
+            <form className="inline-form" onSubmit={handleTrustSubmit}>
+              <input className="form-input mono" required placeholder="MAC (aa:bb:cc:dd:ee:ff)" value={trustedForm.mac} onChange={(e) => setTrustedForm({ ...trustedForm, mac: e.target.value })} />
+              <input className="form-input" required placeholder="Friendly name" value={trustedForm.custom_name} onChange={(e) => setTrustedForm({ ...trustedForm, custom_name: e.target.value })} />
+              <select className="form-select" value={trustedForm.device_type} onChange={(e) => setTrustedForm({ ...trustedForm, device_type: e.target.value })}>
+                {Object.entries(DEVICE_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+              <button type="submit" className="btn btn-primary"><Plus size={15} /> Add trusted</button>
+            </form>
+            <div className="list-stack">
+              {trusted.length === 0 ? (
+                <div className="empty-cell">No trusted home devices saved yet.</div>
+              ) : (
+                trusted.map((t) => (
+                  <div key={t.mac} className="list-row">
+                    <div className="device-cell list-row-main">
+                      <div className="device-icon"><DeviceIcon type={t.device_type} /></div>
+                      <div>
+                        <div className="device-title">{t.custom_name}</div>
+                        <div className="device-sub mono">{t.mac} · Last IP: {t.last_known_ip || "—"} · Auto-reconnects: {t.auto_reconnect_count}</div>
+                      </div>
+                    </div>
+                    <div className="list-row-actions">
+                      <span className={`status-text ${STATUS_CLASS[t.current_status] || "offline"}`}>{STATUS_LABELS[t.current_status] || "Offline"}</span>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRemoveTrustedTarget(t)}>
+                        <Trash2 size={14} /> Remove
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+
+        {tab === "alerts" && (
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>Unknown device alerts</h2>
+                <p>Alerts raised by unrecognized hosts on {network?.subnet || "your connected network"}.</p>
+              </div>
+              <div className="list-row-actions">
+                <div className="seg-tabs">
+                  <button type="button" className={`seg-tab ${alertFilter === "active" ? "active" : ""}`} onClick={() => setAlertFilter("active")}>Active ({unackAlerts.length})</button>
+                  <button type="button" className={`seg-tab ${alertFilter === "all" ? "active" : ""}`} onClick={() => setAlertFilter("all")}>All ({alerts.length})</button>
+                </div>
+                {unackAlerts.length > 0 && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={async () => { await apiFetch("/alerts/acknowledge-all", { method: "POST" }); loadAll(); }}>
+                    Acknowledge all
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="list-stack">
+              {visibleAlerts.length === 0 ? (
+                <div className="empty-cell">No {alertFilter === "active" ? "active " : ""}alerts on this network.</div>
+              ) : (
+                visibleAlerts.map((a) => (
+                  <div key={a.id} className="list-row">
+                    <div className="list-row-main">
+                      <div><strong>{a.message}</strong></div>
+                      <div className="muted small mono">{fmtDateTime(a.created_at)} · {a.resolution}</div>
+                    </div>
+                    {!a.acknowledged && (
+                      <div className="list-row-actions">
+                        <button type="button" className="btn btn-primary btn-sm" onClick={() => handleResolveAlert(a.id, "trusted")}>Trust &amp; save</button>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => handleResolveAlert(a.id, "ignored")}>Ignore</button>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => handleResolveAlert(a.id, "dismissed")}>Dismiss</button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
           </section>
         )}
 
         {tab === "topology" && (
-          <section className="panel">
-            <div className="panelhead">
-              <div>
-                <h2>Discovered network topology</h2>
-                <p>
-                  {topoData?.relationship_note ||
-                    "Logical subnet view of the gateway and discovered hosts. Connections represent shared subnet membership, not physical switch or AP links."}
-                </p>
-              </div>
-            </div>
-            <TopologyCanvas
-              topology={topoData}
-              devices={devices}
-              network={network}
-              onSelectNode={(id) => openDevice(id)}
-            />
+          <section className="panel panel-body">
+            <TopologyCanvas topology={topology} />
           </section>
         )}
 
         {tab === "history" && (
           <section className="panel">
-            <div className="panelhead">
+            <div className="panel-head">
               <div>
-                <h2>Deep scan history</h2>
-                <p>Recent full discovery runs (ports, services, UPnP, mDNS), durations, and errors.</p>
+                <h2>Scan history</h2>
+                <p>Past network scans made on this host. Clearing logs keeps saved devices intact.</p>
               </div>
+              <button type="button" className="btn btn-danger btn-sm" disabled={scans.length === 0} onClick={() => setClearConfirm(true)}>
+                <Trash2 size={14} /> Clear logs
+              </button>
             </div>
-            <div className="history">
-              {scans.map((s) => (
-                <div className="historyrow" key={s.id}>
-                  <span className="historyicon">
-                    <Activity size={18} />
-                  </span>
-                  <div className="historymain">
-                    <b>
-                      {s.subnet || "Network scan"} · {s.interface || "interface unknown"}
-                    </b>
-                    <small>
-                      Started {fmtTime(s.started_at)}
-                      {s.finished_at ? ` · Finished ${fmtTime(s.finished_at)}` : ""}
-                      {s.duration_seconds !== null && s.duration_seconds !== undefined
-                        ? ` · Duration ${fmtDuration(s.duration_seconds)}`
-                        : ""}
-                    </small>
-                    {s.error && <small className="errortext">{s.error}</small>}
+            <div className="list-stack">
+              {scans.length === 0 ? (
+                <div className="empty-cell">Scan history is empty.</div>
+              ) : (
+                scans.map((s) => (
+                  <div key={s.id} className="list-row">
+                    <div className="list-row-main">
+                      <div><strong>{fmtDateTime(s.started_at)}</strong></div>
+                      <div className="muted small mono">{s.interface || "—"} · {s.subnet || "—"} · {fmtDuration(s.duration_seconds)}{s.error ? ` · ${s.error}` : ""}</div>
+                    </div>
+                    <div className="list-row-actions">
+                      <span className={`status-text ${s.status === "completed" ? "online" : s.status === "running" ? "idle" : "offline"}`}>{s.status}</span>
+                      <span className="mono muted small">{s.online_count} online</span>
+                    </div>
                   </div>
-                  <div className="history-counts">
-                    <strong>{s.device_count || 0} devices</strong>
-                    {s.new_device_count > 0 && <small>+{s.new_device_count} new</small>}
-                  </div>
-                  <span className={`scan-status-pill st-${s.status}`}>{s.status}</span>
-                </div>
-              ))}
-              {!scans.length && <div className="empty">No deep scan history yet.</div>}
+                ))
+              )}
             </div>
           </section>
         )}
 
-        <footer>
-          <span>NetScope v1.2 · Live LAN presence & deep discovery</span>
-          <span>SQLite WAL persistence · Localhost binding</span>
+        {tab === "config" && (
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>Strict environment configuration</h2>
+                <p>All {config?.required_keys?.length ?? 11} required variables validated at startup with zero silent fallbacks.</p>
+              </div>
+              <span className="status-text online"><ShieldCheck size={14} style={{ verticalAlign: "-2px", marginRight: 5 }} />Validated</span>
+            </div>
+            {config && (
+              <div className="list-stack">
+                {[
+                  ["NETSCOPE_DB", config.db_path, "SQLite database path"],
+                  ["NETSCOPE_HOST", config.host, "Bind address"],
+                  ["NETSCOPE_PORT", String(config.port), "API port"],
+                  ["NETSCOPE_ALLOWED_CIDR", config.allowed_cidr_mode === "auto" ? `auto → ${config.resolved_allowed_cidr}` : config.allowed_cidr, config.allowed_cidr_mode === "auto" ? "Explicit auto-detect mode (blank values rejected)" : "Authorized IPv4 subnet"],
+                  ["NETSCOPE_INTERFACE", config.interface_mode === "auto" ? `auto → ${config.resolved_interface}` : config.interface_name, config.interface_mode === "auto" ? "Explicit auto-detect mode (blank values rejected)" : "Monitored Linux interface"],
+                  ["NETSCOPE_SCAN_TIMEOUT", `${config.scan_timeout_seconds}s`, "Command timeout"],
+                  ["NETSCOPE_LIVE_MONITOR", String(config.live_monitor_enabled), "Auto-start live presence monitor"],
+                  ["NETSCOPE_MONITOR_INTERVAL", `${config.monitor_interval_seconds}s`, "Presence check cadence"],
+                  ["NETSCOPE_INACTIVITY_TIMEOUT", `${config.inactivity_timeout_seconds}s`, "Idle time before marking device offline"],
+                  ["NETSCOPE_MAX_MISSED_CHECKS", String(config.max_missed_checks), "Missed checks before marking device offline"],
+                  ["NETSCOPE_CORS_ORIGINS", (config.cors_origins || []).join(", "), "Explicit allowed CORS origins"],
+                ].map(([key, val, desc]) => (
+                  <div key={key} className="list-row">
+                    <div className="list-row-main">
+                      <div className="mono"><strong>{key}</strong></div>
+                      <div className="subtle small">{desc}</div>
+                    </div>
+                    <div className="mono config-val">{val}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        <footer className="footer">
+          <span>NetScope · Local Network Intelligence</span>
+          <span>Connected subnet scoped · Strict environment validation</span>
         </footer>
       </main>
 
-      {selectedId && (
-        <DeviceDetailModal
-          device={selectedDetail}
-          loading={detailLoading}
-          onClose={() => {
-            setSelectedId(null);
-            setSelectedDetail(null);
-          }}
-          onSave={updateDevice}
-        />
-      )}
-    </div>
-  );
-}
-
-function SortHeader({ label, col, sortBy, sortDir, onSort }) {
-  const active = sortBy === col;
-  return (
-    <th onClick={() => onSort(col)} className="sortable">
-      <span>
-        {label}
-        {active && (sortDir === "asc" ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
-      </span>
-    </th>
-  );
-}
-
-function Stat({ icon: Icon, label, value, note }) {
-  return (
-    <div className="stat">
-      <div className="stathead">
-        <span>{label}</span>
-        <Icon size={16} />
-      </div>
-      <b>{value}</b>
-      <small>{note}</small>
-    </div>
-  );
-}
-
-function DetailRow({ label, value, mono = false }) {
-  return (
-    <div className="detail">
-      <span>{label}</span>
-      <b className={mono ? "mono" : ""}>{value || "Unknown"}</b>
-    </div>
-  );
-}
-
-function DeviceDetailModal({ device, loading, onClose, onSave }) {
-  const [customName, setCustomName] = useState("");
-  const [notes, setNotes] = useState("");
-  const [deviceType, setDeviceType] = useState("unknown");
-  const [saving, setSaving] = useState(false);
-  const [saveErr, setSaveErr] = useState("");
-
-  useEffect(() => {
-    if (device) {
-      setCustomName(device.custom_name || "");
-      setNotes(device.notes || "");
-      setDeviceType(device.device_type || "unknown");
-      setSaveErr("");
-    }
-  }, [device?.id]);
-
-  async function handleSave(patch) {
-    if (!device) return;
-    setSaving(true);
-    setSaveErr("");
-    try {
-      await onSave(device.id, patch);
-    } catch (e) {
-      setSaveErr(e.message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="modalback" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <button className="close" onClick={onClose} aria-label="Close">
-          <X size={20} />
-        </button>
-
-        {loading || !device ? (
-          <div className="modal-loading">Loading device details…</div>
-        ) : (
-          <>
-            <div className="modal-header">
-              <span className={"deviceicon lg " + (device.is_gateway ? "gateway" : "")}>
-                <DeviceTypeIcon type={device.device_type} size={22} />
-              </span>
+      {detail && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setDetail(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
               <div>
-                <div className="eyebrow">DEVICE INSPECTION</div>
-                <h2>{device.display_name}</h2>
-                <div className="modal-sub">
-                  <span className="mono">{device.ip}</span>
-                  <StatusPill status={device.status} />
-                  <TrustPill trust={device.trust_status} />
-                  {device.is_gateway && <span className="pill pill-gw">Gateway</span>}
-                  {device.is_new && <span className="pill pill-new">New</span>}
-                </div>
+                <h3>{detail.display_name}</h3>
+                <div className="mono muted small">{detail.ip} · {detail.mac || "no MAC"} · {STATUS_LABELS[detail.status] || detail.status}</div>
               </div>
+              <button type="button" className="icon-btn" aria-label="Close details" onClick={() => setDetail(null)}><X size={16} /></button>
             </div>
 
-            {saveErr && (
-              <div className="banner banner-error">
-                <CircleAlert size={15} />
-                <span>{saveErr}</span>
-              </div>
-            )}
-
-            <div className="modal-sections">
-              <section className="modal-section">
-                <h3>1. Overview & Trust</h3>
+            <div className="modal-body">
+              <div className="modal-section">
+                <h4>Device profile</h4>
                 <div className="field-row">
-                  <label>Custom device name</label>
-                  <div className="inline-edit">
-                    <input
-                      value={customName}
-                      onChange={(e) => setCustomName(e.target.value)}
-                      placeholder={device.hostname || device.vendor || "Assign a friendly name"}
-                      maxLength={100}
-                    />
-                    <button
-                      disabled={saving}
-                      onClick={() => handleSave({ custom_name: customName })}
-                    >
-                      <Check size={14} /> Save
-                    </button>
-                  </div>
+                  <label className="field-label" htmlFor="dev-name">Custom name</label>
+                  <input id="dev-name" className="form-input full-width" value={detailDraft.custom_name} onChange={(e) => setDetailDraft({ ...detailDraft, custom_name: e.target.value })} placeholder={detail.hostname || detail.vendor || "Friendly name"} />
                 </div>
-
                 <div className="field-row">
-                  <label>Trust classification</label>
-                  <div className="trust-selector">
+                  <label className="field-label" htmlFor="dev-type">Device type</label>
+                  <select id="dev-type" className="form-select full-width" value={detailDraft.device_type} onChange={(e) => setDetailDraft({ ...detailDraft, device_type: e.target.value })}>
+                    {Object.entries(DEVICE_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                  </select>
+                </div>
+                <div className="field-row">
+                  <span className="field-label">Trust status</span>
+                  <div className="trust-group">
                     {["trusted", "unknown", "ignored"].map((t) => (
                       <button
                         key={t}
-                        disabled={saving}
-                        className={
-                          "trust-opt " +
-                          (device.trust_status === t ? `active trust-${t}` : "")
-                        }
-                        onClick={() => handleSave({ trust_status: t })}
+                        type="button"
+                        className={`trust-opt ${detailDraft.trust_status === t ? `active ${t}` : ""}`}
+                        onClick={() => setDetailDraft({ ...detailDraft, trust_status: t })}
                       >
-                        {TRUST_LABELS[t]}
+                        {t[0].toUpperCase() + t.slice(1)}
                       </button>
                     ))}
                   </div>
                 </div>
-
                 <div className="field-row">
-                  <label>Device type</label>
-                  <div className="inline-edit">
-                    <select
-                      value={deviceType}
-                      onChange={(e) => {
-                        setDeviceType(e.target.value);
-                        handleSave({ device_type: e.target.value });
-                      }}
-                    >
-                      {Object.entries(DEVICE_TYPE_LABELS).map(([k, lbl]) => (
-                        <option key={k} value={k}>
-                          {lbl}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <label className="field-label" htmlFor="dev-notes">Notes</label>
+                  <textarea id="dev-notes" className="form-textarea" value={detailDraft.notes} onChange={(e) => setDetailDraft({ ...detailDraft, notes: e.target.value })} />
                 </div>
+              </div>
 
-                <DetailRow label="Operating system guess" value={device.os_guess || "Unknown"} />
-                <DetailRow
-                  label="Discovery sources"
-                  value={(device.sources || []).join(", ") || "Unknown"}
-                />
-              </section>
+              <div className="modal-section">
+                <h4>Identity</h4>
+                <div className="detail-row"><span>Vendor</span><b>{detail.vendor || "Unknown"}</b></div>
+                <div className="detail-row"><span>Hostname</span><b className="mono">{detail.hostname || "—"}</b></div>
+                <div className="detail-row"><span>First seen</span><b className="mono">{fmtDateTime(detail.first_seen)}</b></div>
+                <div className="detail-row"><span>Last seen</span><b className="mono">{fmtDateTime(detail.last_seen)}</b></div>
+              </div>
 
-              <section className="modal-section">
-                <h3>2. Network identity</h3>
-                <DetailRow label="IPv4 address" value={device.ip} mono />
-                <DetailRow label="MAC address" value={device.mac || "Unknown"} mono />
-                <DetailRow label="Hostname" value={device.hostname || "Unknown"} />
-                <DetailRow label="Manufacturer" value={device.vendor || "Unknown"} />
-                {device.upnp_info?.model_name && (
-                  <DetailRow label="UPnP model" value={device.upnp_info.model_name} />
-                )}
-                {(device.previous_ips || []).length > 0 && (
-                  <DetailRow
-                    label="Previous IPs"
-                    value={device.previous_ips.join(", ")}
-                    mono
-                  />
-                )}
-                {(device.previous_macs || []).length > 0 && (
-                  <DetailRow
-                    label="Previous MACs"
-                    value={device.previous_macs.join(", ")}
-                    mono
-                  />
-                )}
-              </section>
-
-              <section className="modal-section">
-                <h3>3. Open ports and services</h3>
-                {(device.services || []).length > 0 ? (
+              {(detail.services || []).length > 0 && (
+                <div className="modal-section">
+                  <h4>Open services</h4>
                   <div className="service-list">
-                    {device.services.map((s) => (
-                      <div className="service" key={`${s.port}-${s.name}`}>
-                        <b className="mono">{s.port}/tcp</b>
-                        <span>{s.name}</span>
-                        <small>{s.version || "No version banner"}</small>
+                    {detail.services.map((svc, idx) => (
+                      <div key={idx} className="service-row mono">
+                        <span>{svc.port}/{svc.protocol}</span>
+                        <span className="muted">{svc.name} {svc.version}</span>
                       </div>
                     ))}
                   </div>
-                ) : (
-                  <p className="muted">
-                    No open ports recorded yet. Run a Deep scan to inspect the top 50 TCP ports.
-                  </p>
-                )}
-              </section>
-
-              <section className="modal-section">
-                <h3>4. Discovery history</h3>
-                <DetailRow label="First seen" value={fmtTime(device.first_seen)} />
-                <DetailRow label="Last seen" value={fmtTime(device.last_seen)} />
-                <DetailRow label="Last online" value={fmtTime(device.last_online_at)} />
-                <DetailRow
-                  label="Consecutive missed checks"
-                  value={String(device.missed_scans ?? 0)}
-                />
-                {(device.events || []).length > 0 && (
-                  <div className="event-log">
-                    {device.events.slice(0, 10).map((ev) => (
-                      <div key={ev.id} className="event-item">
-                        <span className="event-type">{ev.event_type}</span>
-                        <span className="event-msg">{ev.details}</span>
-                        <small>{fmtTime(ev.created_at)}</small>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              <section className="modal-section">
-                <h3>
-                  <FileText size={14} /> 5. Notes
-                </h3>
-                <textarea
-                  rows={3}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Add notes about this device, physical location, or owner..."
-                  maxLength={2000}
-                />
-                <div className="notes-actions">
-                  <button disabled={saving} onClick={() => handleSave({ notes })}>
-                    <Check size={14} /> Save notes
-                  </button>
                 </div>
-              </section>
+              )}
+
+              {(detail.events || []).length > 0 && (
+                <div className="modal-section">
+                  <h4>Recent events</h4>
+                  <div className="event-list">
+                    {detail.events.slice(0, 8).map((ev) => (
+                      <div key={ev.id} className="event-row">
+                        <span><strong>{ev.event_type}</strong> · {ev.details}</span>
+                        <small className="mono subtle">{fmtTime(ev.created_at)}</small>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
 
-function TopologyCanvas({ topology, devices, network, onSelectNode }) {
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragRef = useRef({ active: false, startX: 0, startY: 0, origX: 0, origY: 0, moved: false });
-
-  const nodes = topology?.nodes || [];
-  const gwNode = nodes.find((n) => n.kind === "gateway");
-  const childNodes = nodes.filter((n) => n.kind !== "gateway");
-
-  const width = 960;
-  const cols = Math.max(3, Math.min(6, Math.ceil(Math.sqrt(Math.max(1, childNodes.length)))));
-  const cellW = 165;
-  const cellH = 128;
-  const topY = 78;
-  const startGridY = 225;
-  const rows = Math.max(1, Math.ceil(childNodes.length / cols));
-  const height = Math.max(430, startGridY + rows * cellH + 40);
-
-  const positionedChildren = childNodes.map((node, idx) => {
-    const r = Math.floor(idx / cols);
-    const c = idx % cols;
-    const rowCount = r === rows - 1 ? childNodes.length - r * cols : cols;
-    const rowWidth = (rowCount - 1) * cellW;
-    const x = width / 2 - rowWidth / 2 + c * cellW;
-    const y = startGridY + r * cellH;
-    return { ...node, x, y };
-  });
-
-  function fitView() {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  }
-
-  function handleMouseDown(e) {
-    if (e.button !== 0) return;
-    dragRef.current = {
-      active: true,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: pan.x,
-      origY: pan.y,
-      moved: false,
-    };
-  }
-
-  function handleMouseMove(e) {
-    if (!dragRef.current.active) return;
-    const dx = e.clientX - dragRef.current.startX;
-    const dy = e.clientY - dragRef.current.startY;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
-      dragRef.current.moved = true;
-    }
-    setPan({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
-  }
-
-  function handleMouseUp() {
-    dragRef.current.active = false;
-  }
-
-  function handleWheel(e) {
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    setZoom((z) => Math.min(2.2, Math.max(0.5, Number((z + delta).toFixed(2)))));
-  }
-
-  if (!devices.length && !gwNode?.ip) {
-    return <div className="empty">Waiting for network discovery to populate topology.</div>;
-  }
-
-  return (
-    <div className="topo-wrap">
-      <div className="topo-toolbar">
-        <div className="topo-legend">
-          <span><i className="leg-dot online" /> Online</span>
-          <span><i className="leg-dot stale" /> Not recently seen</span>
-          <span><i className="leg-dot offline" /> Offline</span>
-          <span><i className="leg-dot new" /> New</span>
-          <span><i className="leg-dot trusted" /> Trusted</span>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setDetail(null)}>Close</button>
+              <button type="button" className="btn btn-primary" onClick={saveDevice}>Save changes</button>
+            </div>
+          </div>
         </div>
-        <div className="topo-controls">
-          <button onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))} title="Zoom out">
-            <ZoomOut size={15} />
-          </button>
-          <span className="mono">{Math.round(zoom * 100)}%</span>
-          <button onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))} title="Zoom in">
-            <ZoomIn size={15} />
-          </button>
-          <button onClick={fitView} title="Fit to screen">
-            <Maximize2 size={15} /> Fit
-          </button>
-        </div>
-      </div>
+      )}
 
-      <div
-        className="topo-viewport"
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-        onWheel={handleWheel}
-      >
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          className="topo-svg"
-          style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-          }}
-        >
-          {positionedChildren.map((child) => {
-            const midY = topY + 62;
-            const path = `M ${width / 2} ${topY + 34} L ${width / 2} ${midY} L ${child.x} ${midY} L ${child.x} ${child.y - 36}`;
-            return (
-              <path
-                key={`edge-${child.id}`}
-                d={path}
-                className={`topo-edge ${child.status === "online" ? "online" : "offline"}`}
-              />
-            );
-          })}
+      <ConfirmModal
+        open={clearConfirm}
+        title="Clear scan logs?"
+        message="This permanently deletes scan history records. Your saved trusted home devices and discovered network devices will not be affected."
+        confirmLabel="Clear logs"
+        onConfirm={handleClearLogs}
+        onCancel={() => setClearConfirm(false)}
+      />
 
-          {network?.subnet && (
-            <g transform={`translate(${width / 2}, ${topY + 62})`}>
-              <rect x="-78" y="-12" width="156" height="22" rx="11" className="topo-subnet-pill" />
-              <text textAnchor="middle" y="3" className="topo-subnet-text">
-                {network.subnet} (inferred)
-              </text>
-            </g>
-          )}
-
-          {gwNode && (
-            <g
-              transform={`translate(${width / 2}, ${topY})`}
-              className="topo-node-g gateway"
-              onClick={() => {
-                if (!dragRef.current.moved && gwNode.id !== "gateway") onSelectNode(gwNode.id);
-              }}
-            >
-              <rect
-                x="-82"
-                y="-34"
-                width="164"
-                height="68"
-                rx="12"
-                className={`topo-box gateway ${gwNode.status}`}
-              />
-              <circle
-                cx="66"
-                cy="-20"
-                r="5"
-                className={`topo-status-dot ${gwNode.status}`}
-              />
-              <text textAnchor="middle" y="-6" className="topo-title">
-                {gwNode.label || "Gateway"}
-              </text>
-              <text textAnchor="middle" y="12" className="topo-ip">
-                {gwNode.ip || "Gateway IP unknown"}
-              </text>
-              <text textAnchor="middle" y="25" className="topo-sub">
-                Router / Default Gateway
-              </text>
-            </g>
-          )}
-
-          {positionedChildren.map((node) => {
-            const label =
-              node.label.length > 19 ? node.label.slice(0, 18) + "…" : node.label;
-            return (
-              <g
-                key={node.id}
-                transform={`translate(${node.x}, ${node.y})`}
-                className="topo-node-g"
-                onClick={() => {
-                  if (!dragRef.current.moved) onSelectNode(node.id);
-                }}
-              >
-                <rect
-                  x="-72"
-                  y="-36"
-                  width="144"
-                  height="74"
-                  rx="10"
-                  className={`topo-box ${node.status} trust-${node.trust_status} ${
-                    node.is_new ? "is-new" : ""
-                  }`}
-                />
-                <circle
-                  cx="56"
-                  cy="-22"
-                  r="4.5"
-                  className={`topo-status-dot ${node.status}`}
-                />
-                {node.is_new && (
-                  <g transform="translate(-54, -24)">
-                    <rect x="-12" y="-8" width="28" height="14" rx="4" className="topo-new-tag" />
-                    <text x="2" y="2" textAnchor="middle" className="topo-new-text">
-                      NEW
-                    </text>
-                  </g>
-                )}
-                <text textAnchor="middle" y="-4" className="topo-title">
-                  {label}
-                </text>
-                <text textAnchor="middle" y="13" className="topo-ip">
-                  {node.ip}
-                </text>
-                <text textAnchor="middle" y="27" className="topo-sub">
-                  {DEVICE_TYPE_LABELS[node.device_type] || "Unknown"}
-                  {node.ports?.length ? ` · ${node.ports.length}p` : ""}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-
-      <div className="topo-footnote">
-        <Info size={14} />
-        <span>
-          Drag to pan, scroll or use buttons to zoom. Local host interfaces (
-          {(network?.local_host?.subnet_interfaces || [])
-            .map((i) => `${i.interface}: ${i.ip}`)
-            .join(", ") || "none"}
-          ) are displayed separately in the "This device" panel above.
-        </span>
-      </div>
+      <ConfirmModal
+        open={Boolean(removeTrustedTarget)}
+        title="Remove trusted device?"
+        message={`Remove ${removeTrustedTarget?.custom_name || ""} (${removeTrustedTarget?.mac || ""}) from your home network trusted list? It will raise an alert if it connects again.`}
+        confirmLabel="Remove"
+        onConfirm={handleConfirmRemoveTrusted}
+        onCancel={() => setRemoveTrustedTarget(null)}
+      />
     </div>
   );
 }

@@ -7,13 +7,9 @@ services:
       - NET_RAW
     volumes:
       - netscope-data:/data
-    environment:
-      NETSCOPE_DB: /data/netscope.db
-      NETSCOPE_HOST: "127.0.0.1"
-      NETSCOPE_PORT: "5051"
-      NETSCOPE_ALLOWED_CIDR: "${NETSCOPE_ALLOWED_CIDR:-}"
-      NETSCOPE_INTERFACE: "${NETSCOPE_INTERFACE:-}"
-      NETSCOPE_SCAN_TIMEOUT: "90"
+    env_file:
+      - path: ./.env
+        required: true
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
